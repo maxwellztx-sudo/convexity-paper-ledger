@@ -38,6 +38,7 @@ from ledger_core import (  # noqa: E402
     NOTE_REPLAY,
     NOTE_LIVE,
     AUDIT_FIELDS,
+    check_direction,
     INITIAL_CAPITAL,
     run_ledger,
     apply_live_day,
@@ -557,6 +558,8 @@ def git_commit_and_push(day: date, do_git: bool) -> None:
         "reports",
         "charts",
         "since-2026-11-26",
+        "check_direction.py",
+        "test_share_align.py",
     )
     status = git("status", "--porcelain", check=True)
     if not status.stdout.strip():
@@ -732,6 +735,7 @@ def process(do_git: bool) -> int:
                 "btc_mark": fmt_px(mid),
                 "note": NOTE_LIVE,
             }
+            check_direction(book.szi(), v_pos.get("BTC", Decimal("0")))
             upsert_csv_row(DAILY_PATH, DAILY_FIELDS, "date_sgt", daily_row)
             state = dict(state)
             state.update(
@@ -779,6 +783,8 @@ def process(do_git: bool) -> int:
                 now_ms=now_ms,
                 through=today,
             )
+            # Display only: never feed the afternoon clearinghouse equity into trades.
+            check_direction(result["book"].szi(), v_pos.get("BTC", Decimal("0")))
             # stamp today's vault equity from live clearinghouse if today is live
             if today >= LIVE_FROM and result["daily"]:
                 result["daily"][-1]["vault_equity"] = format(q_money(v_eq), "f")
@@ -810,6 +816,7 @@ def process(do_git: bool) -> int:
             if one["daily"]["vault_equity"] in ("", "0.00", "0"):
                 one["daily"]["vault_equity"] = format(q_money(v_eq), "f")
                 one["daily"]["vault_position"] = format_position_map(v_pos)
+            check_direction(book.szi(), v_pos.get("BTC", Decimal("0")))
             for row in one["trades"]:
                 append_trade(row)
             upsert_csv_row(DAILY_PATH, DAILY_FIELDS, "date_sgt", one["daily"])

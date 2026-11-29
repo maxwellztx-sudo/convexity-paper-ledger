@@ -1,16 +1,16 @@
 {
-  "ledger_version": "week_replay_2026-11-19",
+  "ledger_version": "share_align_2026-11-19",
   "initialized": true,
   "start_date": "2026-11-19",
   "live_from": "2026-11-26",
   "initial_capital": "100000",
   "last_date": "2026-11-29",
-  "last_funding_ms": 1795919840293,
-  "cash": "102173.4286864177038390000000000000000000",
+  "last_funding_ms": 1795924800029,
+  "cash": "102166.9456013942423113916737823526582737",
   "positions": {
     "BTC": {
-      "szi": "0.00159",
-      "entry_px": "59186.0"
+      "szi": "-0.00280",
+      "entry_px": "60304.79449750759378868793487405061652423"
     }
   },
   "processed_dates": [
@@ -30,18 +30,18 @@
     "date_sgt": "2026-11-19",
     "time_sgt": "2026-11-19T09:45:58.270000+08:00",
     "vault_szi_before": "-5.73308",
-    "vault_equity_pre": "1224988.069140798688888888888888888888889",
-    "equity_anchor_ms": 1795029873616,
-    "equity_anchor": "1132781.273752",
+    "vault_equity_pre": "1224166.621088148322222222222222222222222",
+    "equity_anchor_ms": 1795042591190,
+    "equity_anchor": "1228673.0481720001",
     "price": "62752",
-    "virtual_szi": "-0.46801",
+    "virtual_szi": "-0.46833",
     "fee": "13.22",
     "method": "pre_rebalance_vault_position_scaled_to_100000_over_E_pre_at_11-19_vwap_62752",
     "note": "回溯重放，非实时"
   },
-  "last_run_sgt": "2026-11-29T10:37:20.293213+08:00",
-  "last_vault_equity": "1463319.0719930001",
-  "last_btc_mid": "59209.5",
+  "last_run_sgt": "2026-11-29T12:00:34.748042+08:00",
+  "last_vault_equity": "1463317.7794230001",
+  "last_btc_mid": "59253.5",
   "vault": "0x5661a070eb13c7c55ac3210b2447d4bea426cbf5",
   "vault_name": "+convexity"
 }

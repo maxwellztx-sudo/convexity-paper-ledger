@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Week-replay ledger core: start 2026-11-19, strip flow-driven sizing, then go live.
+"""Fund-share ledger core: align to vault positions from 2026-11-19.
 
 Pure computation. Callers fetch public API data and pass it in.
 """
@@ -18,7 +18,7 @@ SGT = ZoneInfo("Asia/Singapore")
 
 START_DATE = date(2026, 11, 19)
 LIVE_FROM = date(2026, 11, 26)
-LEDGER_VERSION = "week_replay_2026-11-19"
+LEDGER_VERSION = "share_align_2026-11-19"
 INITIAL_CAPITAL = Decimal("100000")
 TAKER_FEE_RATE = Decimal("0.00045")
 NOTE_REPLAY = "回溯重放，非实时"
@@ -188,43 +188,22 @@ def funding_payments_vault(funding: list[dict], t0_ms: int, t1_ms: int) -> Decim
     return total
 
 
-def window_start_ms(day: date) -> int:
-    t = datetime(day.year, day.month, day.day, 9, 45, tzinfo=SGT) - timedelta(days=1)
-    return int(t.timestamp() * 1000)
+def check_direction(virtual_szi: Decimal, vault_szi: Decimal) -> None:
+    """Fail closed, including a rounded-to-zero position against a nonzero vault."""
+    if (virtual_szi > 0) - (virtual_szi < 0) != (vault_szi > 0) - (vault_szi < 0):
+        raise ValueError(f"position direction mismatch: virtual={virtual_szi}, vault={vault_szi}")
 
 
-def split_strategy(day_row: dict, e_pre: Decimal, net_flow: Decimal) -> dict:
-    """Strip the deposit/withdrawal scale component from the day's vault trade.
-
-    Rule (written down for the public README):
-    - F is net vault inflow from the previous 09:45 SGT to this rebalance
-      (deposits +usdc, withdrawals −netWithdrawnUsd).
-    - E_organic = E_pre − F, i.e. estimated pre-trade equity without those flows.
-    - scale_delta = S_before × F / E_organic  (the size change that only restores
-      leverage after AUM change). If F=0, scale_delta=0.
-    - If E_organic ≤ 0, skip the split and treat the whole trade as strategy.
-    - S_strategy = S_after − scale_delta
-    - Virtual target = S_strategy × (virtual_equity / E_organic)
-    """
-    s_minus = day_row["start_pos"]
-    s_plus = day_row["end_pos"]
-    fallback = False
-    e_org = e_pre - net_flow
-    if e_org <= 0:
-        e_org = e_pre
-        scale_delta = Decimal("0")
-        fallback = True
-    else:
-        scale_delta = s_minus * net_flow / e_org
-    s_strategy = s_plus - scale_delta
-    return {
-        "net_flow": net_flow,
-        "e_pre": e_pre,
-        "e_organic": e_org,
-        "scale_delta": scale_delta,
-        "s_strategy": s_strategy,
-        "fallback": fallback,
-    }
+def share_target(vault_szi: Decimal, virtual_equity: Decimal, vault_equity: Decimal) -> Decimal:
+    if not all(v.is_finite() for v in (vault_szi, virtual_equity, vault_equity)):
+        raise ValueError("non-finite share inputs")
+    if vault_equity <= 0 or virtual_equity <= 0:
+        raise ValueError("share alignment requires positive equity")
+    target = q_size(vault_szi * virtual_equity / vault_equity)
+    if vault_szi != 0 and target == 0:
+        target = Decimal("0.00001") if vault_szi > 0 else Decimal("-0.00001")
+    check_direction(target, vault_szi)
+    return target
 
 
 @dataclass
@@ -238,6 +217,7 @@ class Book:
     cash: Decimal = INITIAL_CAPITAL
     positions: dict[str, Position] = field(default_factory=dict)
     last_funding_ms: int = 0
+    processed_dates: set[str] = field(default_factory=set)
 
     def szi(self, coin: str = "BTC") -> Decimal:
         p = self.positions.get(coin)
@@ -354,105 +334,61 @@ def run_ledger(
     if not days or days[0]["day"] != START_DATE:
         raise ValueError("missing 2026-11-19 vault fills; cannot initialize")
     av_series = av_series_from_portfolio(portfolio)
+    first = days[0]
+    e_pre, t_a, e_a = estimate_e_pre(first, av_series, candles, ledger, funding)
+    px = first["vwap"]
+    # First map the pre-rebalance position, then align after paying the init fee.
+    qty0 = share_target(first["start_pos"], INITIAL_CAPITAL, e_pre)
+    fee0 = q_money(abs(qty0) * px * TAKER_FEE_RATE)
     book = Book()
-    trades: list[dict] = []
-    daily_rows: list[dict] = []
-    audit: list[dict] = []
-    prev_eq = INITIAL_CAPITAL
-    last_event_ms = 0
-    origin = {}
-
-    for i, row in enumerate(days):
-        day = row["day"]
-        px = row["vwap"]
-        e_pre, t_a, e_a = estimate_e_pre(row, av_series, candles, ledger, funding)
-        net_flow = flows_between(ledger, window_start_ms(day), row["t0"])
-        split = split_strategy(row, e_pre, net_flow)
-        note = regime_note(day)
-
-        if last_event_ms:
-            apply_funding(book, funding, candles, last_event_ms, row["t0"], px)
-
-        if not origin:
-            # Snapshot the then vault position onto 100k at the 11-19 fill price.
-            qty0 = q_size(row["start_pos"] * INITIAL_CAPITAL / e_pre)
-            fee0 = q_money(abs(qty0) * px * TAKER_FEE_RATE)
-            book.apply_trade("BTC", qty0, px, fee0)
-            trades.append(_trade_row(day, qty0, px, fee0, "replay_init", px))
-            origin = {
-                "date_sgt": day.isoformat(),
-                "time_sgt": datetime.fromtimestamp(row["t0"] / 1000, tz=SGT).isoformat(),
-                "vault_szi_before": format(row["start_pos"], "f"),
-                "vault_equity_pre": format(e_pre, "f"),
-                "equity_anchor_ms": t_a,
-                "equity_anchor": format(e_a, "f"),
-                "price": fmt_px(px),
-                "virtual_szi": format(qty0, "f"),
-                "fee": format(fee0, "f"),
-                "method": "pre_rebalance_vault_position_scaled_to_100000_over_E_pre_at_11-19_vwap_62752",
-                "note": NOTE_REPLAY,
-            }
-
-        eq_pre = book.equity({"BTC": px})
-        e_org = split["e_organic"]
-        target = q_size(split["s_strategy"] * eq_pre / e_org)
-        qty = q_size(target - book.szi("BTC"))
-        fee = q_money(abs(qty) * px * TAKER_FEE_RATE) if qty != 0 else Decimal("0")
-        if qty != 0:
-            src = "live_strategy" if day >= LIVE_FROM else "replay_strategy"
-            book.apply_trade("BTC", qty, px, fee)
-            trades.append(_trade_row(day, qty, px, fee, src, px))
-
-        mark_px = now_mid if (day == through and day >= LIVE_FROM) else px
-        if day == through and day >= LIVE_FROM:
-            apply_funding(book, funding, candles, row["t1"], now_ms, now_mid)
-        eq = book.equity({"BTC": mark_px})
-        ntl = abs(book.szi("BTC")) * mark_px
-        lev = (ntl / eq) if eq else Decimal("0")
-        daily_rows.append(
-            {
-                "date_sgt": day.isoformat(),
-                "virtual_equity": format(q_money(eq), "f"),
-                "position": f"BTC:{format(book.szi('BTC'), 'f')}",
-                "leverage": format(q_lev(lev), "f"),
-                "daily_pnl": format(q_money(eq - prev_eq), "f"),
-                "cum_return": format(((eq / INITIAL_CAPITAL) - 1).quantize(Decimal("0.0000001"), rounding=ROUND_HALF_UP), "f"),
-                "vault_equity": format(q_money(e_pre if day < LIVE_FROM else e_pre), "f"),
-                "vault_position": f"BTC:{format(row['end_pos'], 'f')}",
-                "btc_mark": fmt_px(mark_px),
-                "note": note,
-            }
-        )
-        audit.append(
-            {
-                "date_sgt": day.isoformat(),
-                "note": note,
-                "vault_szi_before": format(row["start_pos"], "f"),
-                "vault_szi_after": format(row["end_pos"], "f"),
-                "vault_net": format(row["net"], "f"),
-                "vwap": fmt_px(px),
-                "net_flow": format(q_money(net_flow), "f"),
-                "e_pre": format(q_money(e_pre), "f"),
-                "e_organic": format(q_money(e_org), "f"),
-                "scale_delta": format(split["scale_delta"], "f"),
-                "s_strategy": format(split["s_strategy"], "f"),
-                "virtual_szi": format(book.szi("BTC"), "f"),
-                "virtual_equity": format(q_money(eq), "f"),
-                "split_fallback": "1" if split["fallback"] else "0",
-            }
-        )
-        prev_eq = eq
-        last_event_ms = row["t1"]
-        book.last_funding_ms = max(book.last_funding_ms, row["t1"])
-
-    return {
-        "book": book,
-        "trades": trades,
-        "daily": daily_rows,
-        "audit": audit,
-        "origin": origin,
-        "last_event_ms": last_event_ms,
+    book.apply_trade("BTC", qty0, px, fee0)
+    check_direction(book.szi(), first["start_pos"])
+    book.last_funding_ms = first["t0"]
+    trades = [_trade_row(START_DATE, qty0, px, fee0, "replay_init", px)] if qty0 else []
+    origin = {
+        "date_sgt": START_DATE.isoformat(),
+        "time_sgt": datetime.fromtimestamp(first["t0"] / 1000, tz=SGT).isoformat(),
+        "vault_szi_before": format(first["start_pos"], "f"),
+        "vault_equity_pre": format(e_pre, "f"),
+        "equity_anchor_ms": t_a,
+        "equity_anchor": format(e_a, "f"),
+        "price": fmt_px(px),
+        "virtual_szi": format(qty0, "f"),
+        "fee": format(fee0, "f"),
+        "method": "pre_rebalance_vault_position_scaled_to_100000_over_E_pre_at_11-19_vwap_62752",
+        "note": NOTE_REPLAY,
     }
+    daily_rows, audit = [], []
+    by_day = {r["day"]: r for r in days}
+    prev_eq = INITIAL_CAPITAL
+    vault_szi = first["start_pos"]
+    vault_eq = e_pre
+    last_event_ms = first["t0"]
+    day = START_DATE
+    while day <= through:
+        row = by_day.get(day)
+        end_ms = int(datetime.combine(day + timedelta(days=1), datetime.min.time(), tzinfo=SGT).timestamp() * 1000) - 1
+        is_current = day == through and day >= LIVE_FROM
+        # Historical trade days retain their VWAP mark; quiet days use candle MTM.
+        mark = now_mid if is_current else (row["vwap"] if row else px_at(candles, end_ms, px))
+        cutoff = now_ms if is_current else (row["t1"] if row else end_ms)
+        one = apply_live_day(book, day, row["fills"] if row else [], ledger, funding,
+                             candles, portfolio, mark, cutoff, prev_eq)
+        if row:
+            vault_szi = row["end_pos"]
+            vault_eq = d(one["audit"]["vault_equity"])
+            last_event_ms = row["t1"]
+            audit.append(one["audit"])
+        else:
+            one["daily"]["vault_position"] = f"BTC:{vault_szi:f}"
+            one["daily"]["vault_equity"] = format(q_money(vault_eq), "f")
+        check_direction(book.szi(), vault_szi)
+        trades.extend(one["trades"])
+        daily_rows.append(one["daily"])
+        prev_eq = book.equity({"BTC": mark})
+        day += timedelta(days=1)
+    return {"book": book, "trades": trades, "daily": daily_rows, "audit": audit,
+            "origin": origin, "last_event_ms": last_event_ms}
 
 
 def write_csv(path: Path, fields: list[str], rows: list[dict]) -> None:
@@ -467,25 +403,14 @@ def write_csv(path: Path, fields: list[str], rows: list[dict]) -> None:
 
 
 AUDIT_FIELDS = [
-    "date_sgt",
-    "note",
-    "vault_szi_before",
-    "vault_szi_after",
-    "vault_net",
-    "vwap",
-    "net_flow",
-    "e_pre",
-    "e_organic",
-    "scale_delta",
-    "s_strategy",
-    "virtual_szi",
-    "virtual_equity",
-    "split_fallback",
+    "date_sgt", "note", "vault_szi_before", "vault_szi_after", "vault_net",
+    "vwap", "vault_equity", "virtual_equity", "target_szi", "qty", "fee", "virtual_szi",
 ]
 
 
 def book_from_state(state: dict) -> Book:
     book = Book(cash=d(state.get("cash", INITIAL_CAPITAL)), last_funding_ms=int(state.get("last_funding_ms") or 0))
+    book.processed_dates = set(state.get("processed_dates") or [])
     for coin, raw in (state.get("positions") or {}).items():
         book.positions[coin] = Position(szi=d(raw["szi"]), entry_px=d(raw["entry_px"]))
     return book
@@ -508,42 +433,44 @@ def apply_live_day(
     av_series = av_series_from_portfolio(portfolio)
     new_trades: list[dict] = []
     audit = None
-    if days:
+    if days and day.isoformat() not in book.processed_dates:
         row = days[0]
         apply_funding(book, funding, candles, book.last_funding_ms, row["t0"], row["vwap"])
         e_pre, t_a, e_a = estimate_e_pre(row, av_series, candles, ledger, funding)
-        net_flow = flows_between(ledger, window_start_ms(day), row["t0"])
-        split = split_strategy(row, e_pre, net_flow)
         px = row["vwap"]
         eq_pre = book.equity({"BTC": px})
-        target = q_size(split["s_strategy"] * eq_pre / split["e_organic"])
-        qty = q_size(target - book.szi("BTC"))
+        # E_pre already includes flows before the rebalance. At VWAP, vault
+        # execution changes equity only by its fee; using pre-trade equity is
+        # the accepted approximation, never the afternoon clearinghouse mark.
+        target = share_target(row["end_pos"], eq_pre, e_pre)
+        qty = target - book.szi("BTC")
         fee = q_money(abs(qty) * px * TAKER_FEE_RATE) if qty != 0 else Decimal("0")
         if qty != 0:
             book.apply_trade("BTC", qty, px, fee)
-            new_trades.append(_trade_row(day, qty, px, fee, "live_strategy", px))
-        apply_funding(book, funding, candles, row["t1"], now_ms, now_mid)
+            new_trades.append(_trade_row(day, qty, px, fee, "live_strategy" if day >= LIVE_FROM else "replay_strategy", px))
+        check_direction(book.szi(), row["end_pos"])
+        apply_funding(book, funding, candles, row["t0"], now_ms, now_mid)
         vault_pos = f"BTC:{format(row['end_pos'], 'f')}"
         vault_eq = q_money(e_pre)
         audit = {
             "date_sgt": day.isoformat(),
-            "note": NOTE_LIVE,
+            "note": regime_note(day),
             "vault_szi_before": format(row["start_pos"], "f"),
             "vault_szi_after": format(row["end_pos"], "f"),
             "vault_net": format(row["net"], "f"),
             "vwap": fmt_px(px),
-            "net_flow": format(q_money(net_flow), "f"),
-            "e_pre": format(q_money(e_pre), "f"),
-            "e_organic": format(q_money(split["e_organic"]), "f"),
-            "scale_delta": format(split["scale_delta"], "f"),
-            "s_strategy": format(split["s_strategy"], "f"),
+            "vault_equity": format(e_pre, "f"),
+            "virtual_equity": format(eq_pre, "f"),
+            "target_szi": format(target, "f"),
+            "qty": format(qty, "f"),
+            "fee": format(fee, "f"),
             "virtual_szi": format(book.szi("BTC"), "f"),
-            "virtual_equity": format(q_money(book.equity({"BTC": now_mid})), "f"),
-            "split_fallback": "1" if split["fallback"] else "0",
         }
     else:
         apply_funding(book, funding, candles, book.last_funding_ms, now_ms, now_mid)
-        vault_pos = "FLAT" if book.szi("BTC") == 0 else ""
+        vault_pos = f"BTC:{days[0]['end_pos']:f}" if days else ("FLAT" if book.szi("BTC") == 0 else "")
+        if days:
+            check_direction(book.szi(), days[0]["end_pos"])
         vault_eq = Decimal("0")
         # leave vault columns to the caller if it has clearinghouse
     eq = book.equity({"BTC": now_mid})
@@ -559,7 +486,8 @@ def apply_live_day(
         "vault_equity": format(vault_eq, "f") if vault_eq else "",
         "vault_position": vault_pos,
         "btc_mark": fmt_px(now_mid),
-        "note": NOTE_LIVE,
+        "note": regime_note(day),
     }
+    book.processed_dates.add(day.isoformat())
     book.last_funding_ms = max(book.last_funding_ms, now_ms)
     return {"trades": new_trades, "daily": daily_row, "audit": audit, "book": book}
