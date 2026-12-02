@@ -4,9 +4,9 @@
   "start_date": "2026-11-19",
   "live_from": "2026-11-26",
   "initial_capital": "100000",
-  "last_date": "2026-12-01",
-  "last_funding_ms": 1796092201784,
-  "cash": "102160.5437657352658883916737823526582737",
+  "last_date": "2026-12-02",
+  "last_funding_ms": 1796178811475,
+  "cash": "102163.7347136554538043916737823526582737",
   "positions": {
     "BTC": {
       "szi": "-0.27601",
@@ -26,7 +26,8 @@
     "2026-11-28",
     "2026-11-29",
     "2026-11-30",
-    "2026-12-01"
+    "2026-12-01",
+    "2026-12-02"
   ],
   "init": {
     "date_sgt": "2026-11-19",
@@ -41,9 +42,9 @@
     "method": "pre_rebalance_vault_position_scaled_to_100000_over_E_pre_at_11-19_vwap_62752",
     "note": "回溯重放，非实时"
   },
-  "last_run_sgt": "2026-12-01T10:30:01.784092+08:00",
-  "last_vault_equity": "1463619.141874",
-  "last_btc_mid": "60376.5",
+  "last_run_sgt": "2026-12-02T10:33:31.475919+08:00",
+  "last_vault_equity": "1467219.7449429999",
+  "last_btc_mid": "59724.5",
   "vault": "0x5661a070eb13c7c55ac3210b2447d4bea426cbf5",
   "vault_name": "+convexity"
 }
