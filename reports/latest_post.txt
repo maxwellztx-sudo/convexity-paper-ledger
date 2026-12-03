@@ -1,9 +1,9 @@
-+convexity 模拟账本 2026-12-02（SGT）
-持仓：BTC空 0.27601，均价 59525.2，杠杆 0.1614x
-今日调仓：今日未调仓
-今日PnL：+183.15 USD｜累计 +2,108.73 USD（+2.1087%）
-权益：102,108.73 USD
-BTC近24h -0.21%（自起始日 -4.82%）
-账本：https://github.com/maxwellztx-sudo/convexity-paper-ledger
++convexity 模拟账本 2026-12-03
+持仓：BTC空 0.02055，均价 59525.2，杠杆 0.0119x
+今日调仓：减空 0.25546 BTC @ 59548
+今日PnL：+50.84 USD，累计 +2.16%
+权益：102,159.57 USD
+BTC近24h -0.68%（自起始日 -5.46%）
+https://github.com/maxwellztx-sudo/convexity-paper-ledger
 11-19至11-25为回溯重放，非实时。
-免责：模拟账户，非投资建议。
+模拟账户，非投资建议。
