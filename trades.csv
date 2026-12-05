@@ -15,3 +15,4 @@ date_sgt,coin,side,size,price,fee,source,vault_fill_vwap,note
 2026-12-01,BTC,sell,0.20782,59410,5.56,live_strategy,59410,实时
 2026-12-03,BTC,buy,0.25546,59548,6.85,live_strategy,59548,实时
 2026-12-04,BTC,sell,1.34968,52862,32.11,live_strategy,52862,实时
+2026-12-05,BTC,buy,0.65358,43796,12.88,live_strategy,43796,实时
