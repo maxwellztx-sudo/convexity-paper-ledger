@@ -1,0 +1,11 @@
+{
+  "status": "PASS",
+  "through": "2026-12-08T10:00:00+08:00",
+  "hourly_points": 457,
+  "rebalances": 19,
+  "numeric_tolerance": "1e-25",
+  "chart_sha256": "f2855bc7cf6d9764d87546cbd171b0648f4f5d95978010aab7e1d3a291c01ca9",
+  "table_sha256": "a78a7ccb2aec8da9c9dfedf7c97b1d57446d5f34725e52f8a93aed5386e1ebc5",
+  "reference_png_byte_identical": true,
+  "post_characters": 121
+}

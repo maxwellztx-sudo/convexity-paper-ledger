@@ -1,0 +1,8 @@
+{
+  "status": "PASS",
+  "hourly_intervals": 481,
+  "trades": 20,
+  "zero_origin": true,
+  "unique_trade_dates": true,
+  "reference_1208": true
+}
