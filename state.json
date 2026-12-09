@@ -49,9 +49,9 @@
     "method": "pre_rebalance_vault_position_scaled_to_100000_over_E_pre_at_11-19_vwap_62752",
     "note": "回溯重放，非实时"
   },
-  "last_run_sgt": "2026-12-09T10:31:22.748089+08:00",
-  "last_vault_equity": "1739036.153382",
-  "last_btc_mid": "47240.5",
+  "last_run_sgt": "2026-12-09T10:37:06.423199+08:00",
+  "last_vault_equity": "1739152.5771319999",
+  "last_btc_mid": "47115.5",
   "vault": "0x5661a070eb13c7c55ac3210b2447d4bea426cbf5",
   "vault_name": "+convexity"
 }
