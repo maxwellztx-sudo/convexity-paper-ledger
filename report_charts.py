@@ -6,6 +6,7 @@ from typing import Any
 from ledger_core import SGT
 CJK_REGULAR = "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"
 CJK_BOLD = "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc"
+TABLE_MAX_ROWS = 24
 
 def signed_pct(x: Decimal, digits: int = 2) -> str:
     pct = x * 100
@@ -128,21 +129,45 @@ def plot_paper_vs_btc(
 
 
 
-def render_table(rows, dest, end):
+def capital_amount(value):
+    return f"{Decimal(value).quantize(Decimal('1'), rounding=ROUND_HALF_UP):,}"
+
+
+def capital_caption(initial_capital, current_capital, end, rebalance_at=None):
+    timing = f'{end:%m-%d %H:%M} 调仓后' if rebalance_at == end else f'{end:%m-%d %H:%M} 盯市后'
+    if rebalance_at is not None and rebalance_at != end:
+        timing += f'；{rebalance_at:%H:%M} 调仓'
+    return (f'初始资金 {capital_amount(initial_capital)} USDC ｜ '
+            f'当前总资金 {capital_amount(current_capital)} USDC（{timing}）')
+
+
+def render_table(rows, dest, end, *, initial_capital, current_capital, rebalance_at=None):
+    import matplotlib
+    matplotlib.use('Agg')
     import matplotlib.pyplot as plt
     fp=_font(); fb=_font(True)
-    fig,ax=plt.subplots(figsize=(12,16),dpi=140); fig.patch.set_facecolor('#F7F9FC'); ax.axis('off')
+    fig=plt.figure(figsize=(12,16),dpi=140,facecolor='#F7F9FC')
+    ax=fig.add_axes([.035,.13,.93,.72]); ax.axis('off')
     fig.text(.04,.95,'调仓记录',fontproperties=fb,fontsize=26,color='#172B46')
-    fig.text(.04,.91,'11-19 起 · 每日 10:00 SGT 调仓 · 数量单位 BTC',fontproperties=fp,fontsize=13)
+    fig.text(.04,.917,capital_caption(initial_capital,current_capital,end,rebalance_at),
+             fontproperties=fb,fontsize=15,color='#172B46')
+    fig.text(.04,.885,'11-19 起 · 每日 10:00 SGT 调仓 · 延迟按实际时点 · 数量单位 BTC',fontproperties=fp,fontsize=13)
+    keys=['日期','当日调仓（方向、数量 BTC、成交价）','收盘仓位（BTC）','总资金','当日收益 %','策略累计 %','BTC 累计 %']
+    # Limit only the image; retain all rows and their order in the source/CSV.
+    visible_rows = sorted(rows, key=lambda row: row['日期'], reverse=True)[:TABLE_MAX_ROWS]
     data=[]
-    for r in rows:
-        vals=list(r.values()); vals[0]=vals[0][5:]; vals[1]=vals[1].replace(' @ ','\n@ '); data.append(vals)
-    tab=ax.table(cellText=data,colLabels=['日期','当日调仓\n数量 BTC / 成交价','收盘仓位\nBTC','当日\n收益 %','策略\n累计 %','BTC\n累计 %'],colWidths=[.11,.29,.15,.15,.15,.15],cellLoc='center',bbox=[-.07,.03,1.14,.94])
+    for r in visible_rows:
+        vals=[r[k] for k in keys]; vals[0]=vals[0][5:]; vals[1]=vals[1].replace(' @ ','\n@ '); data.append(vals)
+    tab=ax.table(cellText=data,colLabels=['日期','当日调仓\nBTC / 成交价','收盘仓位\nBTC','总资金\nUSDC','当日\n收益 %','策略\n累计 %','BTC\n累计 %'],colWidths=[.09,.225,.125,.15,.135,.14,.135],cellLoc='center',bbox=[0,0,1,1])
     tab.auto_set_font_size(False)
     for (i,j),cell in tab.get_celld().items():
-        cell.set_edgecolor('#DFE5ED'); cell.get_text().set_fontproperties(fb if i==0 else fp); cell.get_text().set_fontsize(12)
+        cell.set_edgecolor('#DFE5ED'); cell.get_text().set_fontproperties(fb if i==0 else fp); cell.get_text().set_fontsize(13)
         cell.set_facecolor('#E6EDF8' if i==0 else ('#FFFFFF' if i%2 else '#F1F5FA'))
-        if i and j>=3: cell.get_text().set_color('#205CCD' if j<5 else '#A46516')
+        if i and j==3: cell.get_text().set_fontproperties(fb); cell.get_text().set_fontsize(13)
+        if i and j>=4: cell.get_text().set_color('#205CCD' if j<6 else '#A46516')
+    if len(rows) > len(visible_rows):
+        fig.text(.5,.111,'更早记录略',ha='center',fontproperties=fp,fontsize=12,color='#627086')
+    fig.text(.5,.095,'总资金：调仓后权益；无调仓日按收盘盯市，末日截至图示时点。',ha='center',fontproperties=fp,fontsize=12,color='#627086')
     fig.text(.5,.06,f'截至 {end:%Y-%m-%d %H:%M} SGT；首日从 10:00 起，完整日截至次日 00:00。',ha='center',fontproperties=fp,fontsize=12,color='#627086')
     fig.text(.5,.025,'非投资建议',ha='center',fontproperties=fp,fontsize=12,color='#627086')
     fig.savefig(dest,facecolor=fig.get_facecolor()); plt.close(fig)

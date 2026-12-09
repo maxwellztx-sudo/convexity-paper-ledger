@@ -9,7 +9,7 @@ from pathlib import Path
 from ledger_core import SGT, d, write_csv
 from mtm_fetch import load_data, USER
 from mtm_ledger import START, DAY, FIVE, dt, ms, latest_cutoff, replay
-from report_charts import plot_paper_vs_btc, render_table, signed_pct
+from report_charts import plot_paper_vs_btc, render_table, signed_pct, capital_amount
 ROOT = Path(__file__).resolve().parent
 
 
@@ -33,8 +33,14 @@ def daily_table(result, end):
         level = 1 + row['ret']
         change = level / previous - 1
         text = f"{trade['action']} {abs(trade['qty']):.5f} @ {trade['new_price']:,.0f}" if trade else '无调仓'
+        # Completed days show execution equity after fees; the current day uses
+        # the latest book mark. Keep the existing daily return/close convention.
+        capital = trade['equity_pre'] - trade['fee'] if trade else row['equity']
+        if day == dt(end).date():
+            capital = row['equity']
         table.append({'日期': str(day), '当日调仓（方向、数量 BTC、成交价）': text,
-                      '收盘仓位（BTC）': f"{row['position']:.5f}", '当日收益 %': signed_pct(change),
+                      '收盘仓位（BTC）': f"{row['position']:.5f}", '总资金': capital_amount(capital),
+                      '当日收益 %': signed_pct(change),
                       '策略累计 %': signed_pct(row['ret']), 'BTC 累计 %': signed_pct(row['btc_ret'])})
         daily.append(dict(date_sgt=str(day), asof_sgt=dt(close).isoformat(), equity=row['equity'],
                           position=f"BTC:{row['position']}", vault_position=f"BTC:{row['vault_position']}",
@@ -60,6 +66,7 @@ def post_text(row, tx, reason):
 
 
 def persist(result, cutoff):
+    initial_capital = d(json.loads((ROOT / 'state.json').read_text())['initial_capital'])
     reports, charts = ROOT / 'reports', ROOT / 'charts'
     reports.mkdir(exist_ok=True)
     charts.mkdir(exist_ok=True)
@@ -87,7 +94,7 @@ def persist(result, cutoff):
         points.append((dt(stop), next(r['position'] for r in reversed(result['hourly']) if ms(r['time_sgt']) <= stop)))
         plot_paper_vs_btc(curve, [], [charts / f'{day}.png'], dict(dt=dt(START), position_points=points))
         one_table, one_daily = daily_table(result, stop)
-        render_table(one_table, charts / f'table-{day}.png', dt(stop))
+        render_result_table(result, stop, charts / f'table-{day}.png', initial_capital, one_table)
         visible_tx = tx.get(day)
         if visible_tx and ms(visible_tx['time_sgt']) > stop:
             visible_tx = None
@@ -111,12 +118,52 @@ def persist(result, cutoff):
     jsonout(ROOT / 'state.json', state)
 
 
+def render_result_table(result, end, dest, initial_capital, rows=None):
+    if rows is None:
+        rows, _ = daily_table(result, end)
+    latest = next(r for r in result['hourly'] if ms(r['time_sgt']) == end)
+    today_trades = [t for t in result['trades']
+                    if t['date'] == str(dt(end).date()) and ms(t['time_sgt']) <= end]
+    rebalance = max((ms(t['time_sgt']) for t in today_trades), default=None)
+    render_table(rows, dest, dt(end), initial_capital=initial_capital,
+                 current_capital=latest['equity'],
+                 rebalance_at=dt(rebalance) if rebalance is not None else None)
+
+
+def render_cached_table(day):
+    """Render one table from persisted marks, without fetching or writing ledger data."""
+    state = json.loads((ROOT / 'state.json').read_text())
+    hourly = json.loads((ROOT / 'mtm_data' / 'mtm_hourly.json').read_text())
+    trades = json.loads((ROOT / 'mtm_data' / 'mtm_trades.json').read_text())
+    for row in hourly:
+        for key in ('equity', 'ret', 'btc_ret', 'position', 'vault_position', 'price'):
+            row[key] = d(row[key])
+    for trade in trades:
+        for key in ('qty', 'new_price', 'equity_pre', 'fee'):
+            trade[key] = d(trade[key])
+    times = [ms(r['time_sgt']) for r in hourly if str(dt(ms(r['time_sgt'])).date()) == day]
+    if not times:
+        raise ValueError(f'no cached marks for {day}')
+    result = dict(hourly=hourly, trades=trades, origin_equity=d(state['origin_equity']),
+                  reasons={str(dt(ms(r['time_sgt'])).date()): '' for r in hourly})
+    dest = ROOT / 'charts' / f'table-{day}.png'
+    render_result_table(result, max(times), dest, d(state['initial_capital']))
+    print(f'table={dest}; asof={dt(max(times))}')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--no-git', action='store_true', help='compatibility flag; git is always disabled')
     parser.add_argument('--offline', action='store_true', help='use the frozen reference inputs (through 12-08)')
     parser.add_argument('--through', help='SGT date to rebuild through 10:00')
+    parser.add_argument('--table-only', action='store_true',
+                        help='with --offline --through DATE, render only the cached table at its last mark')
     args = parser.parse_args()
+    if args.table_only:
+        if not args.offline or not args.through:
+            parser.error('--table-only requires --offline --through DATE')
+        render_cached_table(args.through)
+        return
     now = datetime.now(SGT)
     cutoff = ms(args.through + 'T10:00') if args.through else latest_cutoff(now)
     if cutoff > latest_cutoff(now):
