@@ -192,7 +192,8 @@ def reconstruct_hourly(
     funding_events: list[dict],
     now_ms: int,
     now_mid: Decimal,
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    sample_times: tuple[int, ...] = (),
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, Any]]:
     """Walk recorded trades + hourly funding/marks.
 
     The curve starts at the first virtual fill. Both paper and BTC returns
@@ -206,7 +207,7 @@ def reconstruct_hourly(
     book = Book()
     price_at = candle_price_fn(btc_candles, now_mid)
 
-    times: set[int] = {origin_ts, now_ms}
+    times: set[int] = {origin_ts, now_ms, *sample_times}
     for c in btc_candles:
         t = int(c["t"])
         if origin_ts <= t <= now_ms:
@@ -617,124 +618,131 @@ def _apply_tick_font(ax, fp) -> None:
         lab.set_fontproperties(fp)
 
 
+def live_chart_series(
+    trades: list[dict[str, str]],
+    fills: list[dict],
+    btc_candles: list[dict],
+    funding_events: list[dict],
+    run_at: datetime,
+    mid: Decimal,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Keep the original hourly reconstruction, rebased at the live start.
+
+    Strategy PnL retains the original INITIAL_CAPITAL denominator. BTC is
+    relative to the reconstructed mark at the start. Replay all earlier events
+    to preserve inherited holdings, fees and funding; only crop for display.
+    Position steps retain the documented 09:45 SGT daily convention.
+    """
+    start = datetime(LIVE_FROM.year, LIVE_FROM.month, LIVE_FROM.day, 9, 45, tzinfo=SGT)
+    if run_at < start:
+        raise ValueError("end time precedes live chart start")
+    start_ms = int(start.timestamp() * 1000)
+    hourly, _, _ = reconstruct_hourly(
+        trades, fills, btc_candles, funding_events,
+        int(run_at.timestamp() * 1000), mid, sample_times=(start_ms,),
+    )
+    anchor = next(p for p in hourly if p["ts"] == start_ms)
+    base_equity, base_px = anchor["equity"], anchor["btc_px"]
+    if base_px <= 0:
+        raise ValueError("invalid live chart BTC baseline")
+    curve = [
+        {**p, "ret": (p["equity"] - base_equity) / INITIAL_CAPITAL,
+         "btc_ret": p["btc_px"] / base_px - 1}
+        for p in hourly if p["ts"] >= start_ms
+    ]
+
+    # Include positions inherited at the start; never reset the ledger itself.
+    running = Decimal(0)
+    steps = []
+    by_day: dict[str, Decimal] = {}
+    for row in trades:
+        if row["coin"] == "BTC":
+            by_day[row["date_sgt"]] = by_day.get(row["date_sgt"], Decimal(0)) + trade_qty(row)
+    for day_text, qty in sorted(by_day.items()):
+        day = date.fromisoformat(day_text)
+        dt = datetime(day.year, day.month, day.day, 9, 45, tzinfo=SGT)
+        if dt > run_at:
+            break
+        running += qty
+        if dt >= start:
+            steps.append((dt, running))
+    if not steps or steps[0][0] != start:
+        raise ValueError("missing live-start BTC position")
+    steps.append((run_at, running))
+    return curve, dict(dt=start, px=base_px, equity=base_equity, position_points=steps)
+
+
 def plot_paper_vs_btc(
     curve: list[dict[str, Any]],
     marks: list[dict[str, Any]],
     dests: list[Path],
     origin: dict[str, Any],
 ) -> None:
+    """Render live-period returns and signed BTC holdings; marks are unused."""
     import matplotlib
 
     matplotlib.use("Agg")
     import matplotlib.dates as mdates
     import matplotlib.pyplot as plt
+    from matplotlib.ticker import PercentFormatter, MaxNLocator
 
     fp, fpb = _font(False), _font(True)
-    fig = plt.figure(figsize=(10.8, 13.5), dpi=100, facecolor="#FAF7F2")
-    ax = fig.add_axes([0.14, 0.16, 0.80, 0.66])
+    fp.set_size(14)
+    fig = plt.figure(figsize=(10.8, 12), dpi=100, facecolor="#F7F9FC")
+    ax = fig.add_axes([0.13, 0.23, 0.73, 0.53])
     ax.set_facecolor("#FFFFFF")
-
+    pos_ax = ax.twinx()
+    pos_ax.set_zorder(0)
+    ax.set_zorder(1)
+    ax.patch.set_visible(False)
     xs = [p["dt"] for p in curve]
-    y_paper = [float(p["ret"] * 100) for p in curve]
-    y_btc = [float(p["btc_ret"] * 100) for p in curve]
-    ax.plot(xs, y_paper, color="#1F4E79", lw=2.8, label="模拟账本累计收益")
-    ax.plot(xs, y_btc, color="#C47B17", lw=2.8, label="BTC 累计涨跌")
-
-    if marks:
-        mx = [m["dt"] for m in marks]
-        my = [float(m["ret"] * 100) for m in marks]
-        ax.scatter(mx, my, s=90, c="#B3261E", zorder=5, label="调仓时点")
-        # annotate last / all if few
-        for m in marks:
-            ax.annotate(
-                m["label"],
-                (m["dt"], float(m["ret"] * 100)),
-                textcoords="offset points",
-                xytext=(8, 10),
-                fontproperties=fp,
-                fontsize=12,
-                color="#B3261E",
-            )
-
-    # shade the backfill window (up to the first live rebalance)
-    from datetime import datetime as _dt
-    live_start = _dt(LIVE_FROM.year, LIVE_FROM.month, LIVE_FROM.day, 9, 45, tzinfo=SGT)
-    if xs and xs[0] < live_start:
-        ax.axvspan(xs[0], min(live_start, xs[-1]), color="#E8DFC8", alpha=1.0, lw=0, zorder=0)
-    if xs and xs[0] < live_start < xs[-1]:
-        ax.axvline(live_start, color="#8A6A3C", lw=1.0, ls="--", zorder=2)
-        ax.text(
-            live_start,
-            0.02,
-            " 实时起点",
-            transform=ax.get_xaxis_transform(),
-            fontproperties=fp,
-            fontsize=10,
-            color="#8A6A3C",
-            va="bottom",
-            ha="left",
-        )
-    ax.axhline(0, color="#888888", lw=0.8, ls="--")
-    ax.set_ylabel("累计涨跌（%）", fontproperties=fp, fontsize=15)
-    ax.set_xlabel("新加坡时间", fontproperties=fp, fontsize=15)
-    ax.grid(True, color="#E2D9CC", lw=0.8)
-    ax.spines["top"].set_visible(False)
-    ax.spines["right"].set_visible(False)
-    ax.xaxis.set_major_formatter(mdates.DateFormatter("%m-%d %H:%M", tz=SGT))
-    if len(xs) <= 2 or (xs[-1] - xs[0]) < timedelta(days=2):
-        ax.xaxis.set_major_formatter(mdates.DateFormatter("%H:%M", tz=SGT))
-    fig.autofmt_xdate(rotation=30, ha="right")
-    _apply_tick_font(ax, fp)
-    leg = ax.legend(loc="upper left", frameon=True, prop=fp, fontsize=13, facecolor="white", edgecolor="#E2D9CC")
-    for t in leg.get_texts():
-        t.set_fontproperties(fp)
-
+    strategy_color, btc_color, pos_color = "#205CCD", "#C47B17", "#748C87"
+    ax.plot(xs, [float(p["ret"] * 100) for p in curve], color=strategy_color,
+            lw=3.5, label="策略累计收益")
+    ax.plot(xs, [float(p["btc_ret"] * 100) for p in curve], color=btc_color,
+            lw=3.5, label="BTC 累计涨跌")
+    steps = origin["position_points"]
+    px, py = zip(*[(dt, float(qty)) for dt, qty in steps])
+    pos_ax.step(px, py, where="post", color=pos_color, lw=2,
+                label="仓位（BTC，负为空）")
+    pos_ax.set_ylim(min(0, min(py)) - max(0.1, max(map(abs, py)) * 0.15),
+                    max(0, max(py)) + max(0.1, max(map(abs, py)) * 0.15))
+    pos_ax.set_ylabel("仓位（BTC）", fontproperties=fp, fontsize=15, color="#536C66")
+    pos_ax.yaxis.set_major_locator(MaxNLocator(6))
+    ax.axhline(0, color="#A7B1C0", lw=1, ls="--")
+    ax.set_ylabel("累计收益", fontproperties=fp, fontsize=15)
+    ax.yaxis.set_major_formatter(PercentFormatter(xmax=100, decimals=0))
+    ax.yaxis.set_major_locator(MaxNLocator(6))
+    tick_start = xs[0].astimezone(SGT).replace(hour=0, minute=0, second=0, microsecond=0)
+    span_days = (xs[-1].astimezone(SGT).date() - tick_start.date()).days
+    tick_days = max(2, math.ceil(span_days / 7))
+    ticks = [tick_start + timedelta(days=n) for n in range(0, span_days + 1, tick_days)]
+    ax.set_xlim(tick_start, xs[-1] if xs[-1] > xs[0] else xs[0] + timedelta(hours=1))
+    ax.grid(axis="y", color="#DFE5ED", lw=0.8)
+    ax.set_xticks(ticks)
+    ax.xaxis.set_major_formatter(mdates.DateFormatter("%m-%d", tz=SGT))
+    for axis in (ax, pos_ax):
+        axis.spines["top"].set_visible(False)
+        for spine in axis.spines.values():
+            spine.set_color("#D3DBE5")
+        axis.tick_params(axis="both", length=0, pad=10, labelsize=14)
+        _apply_tick_font(axis, fp)
+    handles, labels = ax.get_legend_handles_labels()
+    ph, pl = pos_ax.get_legend_handles_labels()
+    fig.legend(handles + ph, labels + pl, loc="upper left", bbox_to_anchor=(0.12, 0.875),
+               frameon=False, prop=fp, labelspacing=0.7)
+    fig.text(0.12, 0.95, "+convexity vs BTC", fontproperties=fpb, fontsize=29, color="#172B46")
+    fig.text(0.12, 0.91, f"起点 {origin['dt']:%Y-%m-%d %H:%M} · 新加坡时间", fontproperties=fp,
+             fontsize=16, color="#627086")
+    fig.text(0.5, 0.17, f"截至 {xs[-1]:%Y-%m-%d %H:%M} SGT · 自 11-26 起累计",
+             ha="center", fontproperties=fp, fontsize=14, color="#627086")
     last = curve[-1]
-    fig.text(
-        0.50,
-        0.945,
-        "+convexity 模拟账本 vs BTC",
-        ha="center",
-        fontproperties=fpb,
-        fontsize=26,
-        color="#1A1A1A",
-    )
-    fig.text(
-        0.50,
-        0.905,
-        f"自首次模拟成交 {origin['dt'].strftime('%Y-%m-%d %H:%M')} SGT @ {fmt_px(origin['px'])} 起（该时点两条曲线均为 0）",
-        ha="center",
-        fontproperties=fp,
-        fontsize=13,
-        color="#444444",
-    )
-    fig.text(
-        0.50,
-        0.875,
-        "阴影段 11-19 至 11-25 为回溯重放，非实时；11-26 起为实时记账",
-        ha="center",
-        fontproperties=fpb,
-        fontsize=12,
-        color="#8B1E1E",
-    )
-    fig.text(
-        0.50,
-        0.08,
-        f"模拟账本 {signed_pct(last['ret'], 3)}    BTC {signed_pct(last['btc_ret'], 2)}",
-        ha="center",
-        fontproperties=fpb,
-        fontsize=16,
-        color="#1A1A1A",
-    )
-    fig.text(
-        0.50,
-        0.045,
-        "模拟账户，非投资建议。收益按小时价格与已记录成交、手续费、资金费重建。",
-        ha="center",
-        fontproperties=fp,
-        fontsize=11,
-        color="#666666",
-    )
+    fig.text(0.12, 0.11, f"策略  {signed_pct(last['ret'], 2)}", fontproperties=fpb,
+             fontsize=23, color=strategy_color)
+    fig.text(0.58, 0.11, f"BTC  {signed_pct(last['btc_ret'], 2)}", fontproperties=fpb,
+             fontsize=23, color=btc_color)
+    fig.text(0.5, 0.055, "小时收益 · 仓位按账本调仓日 09:45 展示 · 非投资建议",
+             ha="center", fontproperties=fp, fontsize=12, color="#627086")
     for path in dests:
         fig.savefig(path, dpi=100, facecolor=fig.get_facecolor())
     plt.close(fig)
@@ -967,9 +975,10 @@ def generate_artifacts(
     post_path.write_text(post if post.endswith("\n") else post + "\n", encoding="utf-8")
     upsert_equity_history(day, equity, run_at)
 
-    curve, marks, origin = reconstruct_hourly(trades, fills, btc_hourly, funding, now_ms, mid)
-    if not curve:
-        raise ApiError("empty paper equity curve")
+    curve, origin = live_chart_series(
+        trades, fills, btc_hourly, funding, run_at, mid,
+    )
+    marks = []
     paper_png = CHARTS_DIR / "pnl_vs_btc.png"
     dated_png = CHARTS_DIR / f"{day.isoformat()}.png"
     plot_paper_vs_btc(curve, marks, [paper_png, dated_png], origin)
