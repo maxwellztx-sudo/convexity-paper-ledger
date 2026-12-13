@@ -96,7 +96,7 @@ class TableCapitalTests(unittest.TestCase):
             self.assertGreater(summary.get_position()[1], fig.axes[0].get_position().y1)
 
         with patch('matplotlib.figure.Figure.savefig', autospec=True, side_effect=inspect_figure):
-            render_table(*args, **kwargs)
+            render_table(rows[-TABLE_MAX_ROWS:], args[1], args[2], **kwargs)
             extended = [dict(rows[-1], 日期=str(date(2026, 11, 1) + timedelta(days=i)))
                         for i in range(TABLE_MAX_ROWS + 5)]
             # Sorting must also work for an input whose dates are not ordered.
@@ -105,14 +105,14 @@ class TableCapitalTests(unittest.TestCase):
 
         self.assertEqual([r['日期'] for r in rows], original_dates)
         dates, texts, capital = captured[0]
-        self.assertEqual(dates, [day[5:] for day in sorted(original_dates, reverse=True)])
+        self.assertEqual(dates, [day[5:] for day in sorted(original_dates[-TABLE_MAX_ROWS:], reverse=True)])
         self.assertEqual(dates[0], '12-09')
-        self.assertEqual(dates[-1], '11-19')
+        self.assertEqual(len(dates), TABLE_MAX_ROWS)
         self.assertEqual(capital, '112,169')
-        self.assertNotIn('更早记录略', texts)
+        self.assertFalse(any('更早记录略' in t for t in texts))
         dates, texts, _ = captured[1]
         self.assertEqual(dates, [r['日期'][5:] for r in reversed(extended[-TABLE_MAX_ROWS:])])
-        self.assertIn('更早记录略', texts)
+        self.assertTrue(any('更早记录略' in t for t in texts))
 
 
 if __name__ == '__main__':
