@@ -389,5 +389,22 @@
     "anchor_equity": "1847814.1418000001",
     "anchor_position": "-0.59326",
     "fill_correction": "-249.788658"
+  },
+  {
+    "date": "2026-12-18",
+    "vault_position": "-3.64015",
+    "vault_equity": "1863187.162645453708333333333333333333333",
+    "equity_pre": "112186.4548535327346940000000000000000002",
+    "target": "-0.21918",
+    "qty": "-0.06454",
+    "fee": "1.31",
+    "new_price": "45217.0",
+    "action": "加空",
+    "time_sgt": "2026-12-18T10:00:00+08:00",
+    "price_interval": "5m",
+    "anchor_ms": 1797559161477,
+    "anchor_equity": "1863192.767982",
+    "anchor_position": "-3.64015",
+    "fill_correction": "0"
   }
 ]
